@@ -3,8 +3,47 @@
 import asyncio
 import hashlib
 import mimetypes
+from pathlib import Path
+from urllib.parse import quote
 
 from aiohttp import web
+from aiohttp.helpers import content_disposition_header
+
+
+CACHE_RASTER_TYPES = {
+    "image/avif", "image/bmp", "image/gif", "image/jpeg", "image/png", "image/tiff",
+    "image/vnd.microsoft.icon", "image/webp", "image/x-icon",
+}
+CACHE_INLINE_TYPES = CACHE_RASTER_TYPES | {
+    "text/plain", "audio/aac", "audio/ac3", "audio/aiff", "audio/basic", "audio/flac", "audio/m4a",
+    "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-aiff", "audio/x-m4a",
+    "audio/x-wav", "video/mp4", "video/mpeg", "video/ogg", "video/quicktime", "video/webm",
+}
+
+
+def cache_response_headers():
+    return {
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
+def cache_file_response(path, content_type, attachment_name=None, modification_date=None):
+    """Serve cached bytes as a download unless their type supports inline previews."""
+    headers = cache_response_headers()
+    if content_type not in CACHE_INLINE_TYPES:
+        content_type = "application/octet-stream"
+        attachment_name = attachment_name or Path(path).name
+    if attachment_name is not None:
+        filename = Path(attachment_name.replace("\\", "/")).name or Path(path).name
+        fallback = "".join(char if " " <= char <= "~" else "_" for char in filename)
+        disposition = content_disposition_header("attachment", quote_fields=False, filename=fallback)
+        disposition += f"; filename*=UTF-8''{quote(filename, safe='')}"
+        if modification_date is not None:
+            disposition += f'; modification-date="{modification_date}"'
+        headers["Content-Disposition"] = disposition
+    headers["Content-Type"] = content_type
+    return web.FileResponse(path, headers=headers)
 
 
 def asset_content_type(resource):

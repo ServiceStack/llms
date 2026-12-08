@@ -6,7 +6,7 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-from llms.web_assets import asset_content_type, asset_response, compress_responses
+from llms.web_assets import asset_content_type, asset_response, cache_file_response, compress_responses
 
 
 class TestAssetContentTypes(unittest.IsolatedAsyncioTestCase):
@@ -92,3 +92,50 @@ class TestWebAssets(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/stream", headers={"Accept-Encoding": "gzip"})
         self.assertNotIn("Content-Encoding", response.headers)
         self.assertEqual(await response.read(), b"data: hello\n\n")
+
+
+class TestCacheFiles(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "cached-file"
+        self.content = b"Cached attachment"
+        self.path.write_bytes(self.content)
+
+        async def cache(request):
+            return cache_file_response(
+                self.path,
+                request.query["type"],
+                attachment_name='a résumé "copy".png' if "download" in request.query else None,
+            )
+
+        app = web.Application()
+        app.router.add_get("/cache", cache)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    async def test_active_and_unknown_types_are_downloads(self):
+        for mimetype in ("text/html", "image/svg+xml", "application/pdf", "application/unknown"):
+            for method in ("GET", "HEAD"):
+                with self.subTest(mimetype=mimetype, method=method):
+                    response = await self.client.request(method, "/cache", params={"type": mimetype})
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers["Content-Disposition"].split(";")[0], "attachment")
+                    self.assertEqual(response.content_type, "application/octet-stream")
+                    self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                    self.assertEqual(response.headers["Content-Security-Policy"], "sandbox; default-src 'none'")
+                    self.assertEqual(await response.read(), self.content if method == "GET" else b"")
+
+    async def test_media_preview_and_explicit_download(self):
+        preview = await self.client.get("/cache", params={"type": "image/png"})
+        self.assertEqual(preview.content_type, "image/png")
+        self.assertNotIn("Content-Disposition", preview.headers)
+        self.assertEqual(preview.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(preview.headers["Content-Security-Policy"], "sandbox; default-src 'none'")
+        self.assertEqual(await preview.read(), self.content)
+
+        download = await self.client.get("/cache", params={"type": "image/png", "download": ""})
+        self.assertEqual(download.content_type, "image/png")
+        self.assertEqual(download.content_disposition.type, "attachment")
+        self.assertEqual(download.content_disposition.filename, 'a résumé "copy".png')
+        self.assertEqual(await download.read(), self.content)

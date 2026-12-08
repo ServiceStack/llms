@@ -85,7 +85,16 @@ if sys.platform == "win32":
     load_env()
 
 from llms.db import count_tokens_approx
-from llms.web_assets import asset_content_type, asset_response, compress_responses, is_text_asset
+from llms.web_assets import (
+    CACHE_INLINE_TYPES,
+    CACHE_RASTER_TYPES,
+    asset_content_type,
+    asset_response,
+    cache_file_response,
+    cache_response_headers,
+    compress_responses,
+    is_text_asset,
+)
 import aiohttp
 from aiohttp import web
 
@@ -5616,7 +5625,7 @@ def cli_exec(cli_args, extra_args):
 
                 with open(info_path) as f:
                     content = f.read()
-                return web.Response(text=content, content_type="application/json")
+                return web.Response(text=content, content_type="application/json", headers=cache_response_headers())
 
             if not os.path.exists(full_path):
                 return web.Response(text="404: Not Found", status=404)
@@ -5633,67 +5642,57 @@ def cli_exec(cli_args, extra_args):
                 return web.Response(text="403: Forbidden", status=403)
 
             mimetype = get_file_mime_type(full_path)
-            if "download" in request.query:
-                # download file as an attachment
+            if mimetype not in CACHE_INLINE_TYPES or "download" in request.query:
                 info = json_from_file(info_path) or {}
-                mimetype = info.get("type", mimetype)
                 filename = info.get("name") or os.path.basename(full_path)
                 mtime = info.get("date", os.path.getmtime(full_path))
                 mdate = datetime.fromtimestamp(mtime).isoformat()
-                return web.FileResponse(
-                    full_path,
-                    headers={
-                        "Content-Disposition": f'attachment; filename="{filename}"; modification-date="{mdate}"',
-                        "Content-Type": mimetype,
-                    },
-                )
-            elif "variant" in request.query:
-                if "svg" in mimetype:
-                    return web.FileResponse(full_path, headers={"Content-Type": mimetype})
-                elif mimetype.startswith("image/"):
-                    variant = request.query.get("variant", "")
-                    w, h = None, None
-                    for part in variant.split(","):
-                        if part.startswith("width="):
-                            with contextlib.suppress(ValueError):
-                                w = int(part.split("=")[1])
-                        elif part.startswith("height="):
-                            with contextlib.suppress(ValueError):
-                                h = int(part.split("=")[1])
+                return cache_file_response(full_path, mimetype, attachment_name=filename, modification_date=mdate)
 
-                    if w is None and h is None:
-                        return web.FileResponse(full_path, headers={"Content-Type": mimetype})
+            if mimetype in CACHE_RASTER_TYPES and "variant" in request.query:
+                variant = request.query.get("variant", "")
+                w, h = None, None
+                for part in variant.split(","):
+                    if part.startswith("width="):
+                        with contextlib.suppress(ValueError):
+                            w = int(part.split("=")[1])
+                    elif part.startswith("height="):
+                        with contextlib.suppress(ValueError):
+                            h = int(part.split("=")[1])
 
-                    base_path, _ = os.path.splitext(full_path)
+                if w is None and h is None:
+                    return cache_file_response(full_path, mimetype)
 
-                    if w is not None and h is not None:
-                        preview_path = f"{base_path}_{w}w_{h}h.webp"
-                    elif w is not None:
-                        preview_path = f"{base_path}_{w}w.webp"
-                    else:
-                        preview_path = f"{base_path}_{h}h.webp"
+                base_path, _ = os.path.splitext(full_path)
 
-                    if os.path.exists(preview_path):
-                        return web.FileResponse(preview_path, headers={"Content-Type": "image/webp"})
+                if w is not None and h is not None:
+                    preview_path = f"{base_path}_{w}w_{h}h.webp"
+                elif w is not None:
+                    preview_path = f"{base_path}_{w}w.webp"
+                else:
+                    preview_path = f"{base_path}_{h}h.webp"
 
-                    try:
-                        with Image.open(full_path) as img:
-                            orig_w, orig_h = img.size
-                            if w is not None and h is not None:
-                                target_size = (w, h)
-                            elif w is not None:
-                                target_size = (w, max(1, int(orig_h * (w / orig_w))))
-                            else:
-                                target_size = (max(1, int(orig_w * (h / orig_h))), h)
+                if os.path.exists(preview_path):
+                    return cache_file_response(preview_path, "image/webp")
 
-                            img.thumbnail(target_size)
-                            img.save(preview_path, format="WEBP")
-                            return web.FileResponse(preview_path, headers={"Content-Type": "image/webp"})
-                    except Exception as e:
-                        _err(f"Failed to generate image preview for {full_path}", e)
-                        return web.FileResponse(full_path, headers={"Content-Type": mimetype})
+                try:
+                    with Image.open(full_path) as img:
+                        orig_w, orig_h = img.size
+                        if w is not None and h is not None:
+                            target_size = (w, h)
+                        elif w is not None:
+                            target_size = (w, max(1, int(orig_h * (w / orig_w))))
+                        else:
+                            target_size = (max(1, int(orig_w * (h / orig_h))), h)
 
-            return web.FileResponse(full_path, headers={"Content-Type": mimetype})
+                        img.thumbnail(target_size)
+                        img.save(preview_path, format="WEBP")
+                        return cache_file_response(preview_path, "image/webp")
+                except Exception as e:
+                    _err(f"Failed to generate image preview for {full_path}", e)
+                    return cache_file_response(full_path, mimetype)
+
+            return cache_file_response(full_path, mimetype)
 
         app.router.add_get("/~cache/{tail:.*}", cache_handler)
 
