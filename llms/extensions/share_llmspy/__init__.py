@@ -153,8 +153,8 @@ def install(ctx):
             async with aiohttp.ClientSession() as upload_session:
                 upload_headers = {"Authorization": f"Bearer {publish_api_key}", "Accept": "application/json"}
                 for _orig_url, tail in cache_references:
-                    file_path = ctx.get_cache_path(tail)
-                    if os.path.exists(file_path):
+                    file_path = ctx.get_cache_url_path(tail)
+                    if file_path and os.path.exists(file_path):
                         # Upload main file
                         content_type, _ = mimetypes.guess_type(file_path)
                         if not content_type:
@@ -405,10 +405,10 @@ def install(ctx):
             raise Exception("Invalid cache URL format")
 
         cache_tail = media_url[len("/~cache/"):]
-        file_path = ctx.get_cache_path(cache_tail)
+        file_path = ctx.get_cache_url_path(cache_tail)
 
-        if not os.path.exists(file_path):
-            return web.json_response({"error": f"Cached file not found: {file_path}"}, status=404)
+        if not file_path or not os.path.exists(file_path):
+            return web.json_response({"error": f"Cached file not found: {media_url}"}, status=404)
 
         content_type, _ = mimetypes.guess_type(file_path)
         if not content_type:

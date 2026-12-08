@@ -310,6 +310,7 @@ class TestPublishExtension(unittest.IsolatedAsyncioTestCase):
             return os.path.join(cache_dir, path)
 
         self.mock_ctx.get_cache_path = get_cache_path
+        self.mock_ctx.get_cache_url_path = get_cache_path
 
         # Create dummy cache file and its .info sidecar
         os.makedirs(os.path.join(cache_dir, "ab"), exist_ok=True)
@@ -565,6 +566,7 @@ class TestPublishExtension(unittest.IsolatedAsyncioTestCase):
         def get_cache_path(path=""):
             return os.path.join(cache_dir, path)
         self.mock_ctx.get_cache_path = get_cache_path
+        self.mock_ctx.get_cache_url_path = get_cache_path
 
         os.makedirs(os.path.join(cache_dir, "ab"), exist_ok=True)
         file_path = os.path.join(cache_dir, "ab", "abcdef123.png")
@@ -664,6 +666,7 @@ class TestPublishExtension(unittest.IsolatedAsyncioTestCase):
         def get_cache_path(path=""):
             return os.path.join(cache_dir, path)
         self.mock_ctx.get_cache_path = get_cache_path
+        self.mock_ctx.get_cache_url_path = get_cache_path
 
         # 4. Create config.json file
         config_dir = os.path.join(self.mock_ctx.get_user_path("admin"), "publish")

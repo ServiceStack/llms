@@ -939,7 +939,7 @@ async def process_chat(chat, provider_id=None):
                         if "url" in image_url:
                             url = image_url["url"]
                             if url.startswith("/~cache/"):
-                                url = get_cache_path(url[8:])
+                                url = get_cache_url_file(url)
                             if is_url(url):
                                 _log(f"Downloading image: {url}")
                                 content, info = await session_download_file(session, url, default_mimetype="image/png")
@@ -976,7 +976,7 @@ async def process_chat(chat, provider_id=None):
                         if "data" in input_audio:
                             url = input_audio["data"]
                             if url.startswith("/~cache/"):
-                                url = get_cache_path(url[8:])
+                                url = get_cache_url_file(url)
                             if is_url(url):
                                 _log(f"Downloading audio: {url}")
                                 content, info = await session_download_file(session, url, default_mimetype="audio/mp3")
@@ -1004,7 +1004,7 @@ async def process_chat(chat, provider_id=None):
                         if "file_data" in file:
                             url = file["file_data"]
                             if url.startswith("/~cache/"):
-                                url = get_cache_path(url[8:])
+                                url = get_cache_url_file(url)
                             if is_url(url):
                                 _log(f"Downloading file: {url}")
                                 content, info = await session_download_file(
@@ -3194,8 +3194,43 @@ def home_llms_path(filename):
     return os.path.abspath(os.path.normpath(relative_path))
 
 
+def resolve_within(root, relative_path):
+    """Resolve relative_path against root, raising PermissionError if the result escapes root"""
+    root = os.path.abspath(os.path.normpath(root))
+    full_path = os.path.abspath(os.path.normpath(os.path.join(root, relative_path)))
+    if not path_is_within(full_path, root):
+        raise PermissionError(f"Invalid path: {relative_path}")
+    return full_path
+
+
 def get_cache_path(path=""):
-    return home_llms_path(f"cache/{path}") if path else home_llms_path("cache")
+    """Resolve a path within ~/.llms/cache (internal use). User supplied /~cache/ tails must use get_cache_url_path"""
+    cache_dir = home_llms_path("cache")
+    return resolve_within(cache_dir, path) if path else cache_dir
+
+
+CACHE_URL_TAIL_RE = re.compile(r"^[A-Za-z0-9]{2}/[A-Za-z0-9][A-Za-z0-9_.\-]*$")
+
+
+def get_cache_url_path(tail):
+    """
+    Resolve the tail of a user supplied /~cache/{tail} url to its file, or None if it's not a
+    <2ch>/<filename> cache entry, e.g. "ab/ab12...ef.png". Rejects traversal and other cache dirs (GHSA-m228-3j37-cgf5)
+    """
+    if not tail or not CACHE_URL_TAIL_RE.match(tail):
+        return None
+    try:
+        return get_cache_path(tail)
+    except PermissionError:
+        return None
+
+
+def get_cache_url_file(url):
+    """Resolve a /~cache/ url from a chat request to its file, raising if it isn't a valid cache entry"""
+    path = get_cache_url_path(url[len("/~cache/"):])
+    if path is None:
+        raise Exception(f"Invalid cache url: {url}")
+    return path
 
 
 def get_config_path():
@@ -4076,9 +4111,10 @@ class AppExtensions:
         return False, None
 
     def get_user_path(self, user: Optional[str] = None) -> str:
-        if user:
-            return home_llms_path(os.path.join("user", user))
-        return home_llms_path(os.path.join("user", "default"))
+        name = user or "default"
+        if name in (".", "..") or any(c in name for c in ("/", "\\", "\0")) or os.path.isabs(name):
+            raise PermissionError(f"Invalid user name: {user}")
+        return resolve_within(home_llms_path("user"), name)
 
     def register_setup_user_handler(self, handler: Callable[[web.Request], Awaitable[None]]) -> None:
         """Register a handler to setup a user for the first time."""
@@ -4566,6 +4602,10 @@ class ExtensionContext:
 
     def get_cache_path(self, path: str = "") -> str:
         return get_cache_path(path)
+
+    def get_cache_url_path(self, tail: str) -> Optional[str]:
+        """Resolve a user supplied /~cache/{tail} to its file, or None if it's not a <2ch>/<file> cache entry"""
+        return get_cache_url_path(tail)
 
     def get_file_mime_type(self, filename: str) -> str:
         return get_file_mime_type(filename)
@@ -5605,7 +5645,10 @@ def cli_exec(cli_args, extra_args):
         async def cache_handler(request):
             await g_app.on_request(request)
             path = request.match_info["tail"]
-            full_path = get_cache_path(path)
+            # Only <2ch>/<file> cache entries, never traversal or other dirs under cache/ (GHSA-m228-3j37-cgf5)
+            full_path = get_cache_url_path(path)
+            if full_path is None:
+                return web.Response(text="403: Forbidden", status=403)
             info_path = os.path.splitext(full_path)[0] + ".info.json"
 
             if "info" in request.query:
