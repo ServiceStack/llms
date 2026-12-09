@@ -132,6 +132,7 @@ g_logprefix = ""
 g_default_model = ""
 g_user_prefs = {}
 g_app = None  # ExtensionsContext Singleton
+g_restrict_local_files = False  # set when serving: chat requests may only read local files in the user's allowed dirs
 
 
 class ExitCode(IntEnum):
@@ -215,6 +216,25 @@ def path_is_within(path, directory):
         return os.path.commonpath([path, directory]) == directory
     except ValueError:
         return False
+
+
+def ensure_local_file_allowed(path):
+    """
+    When serving, only let chat requests read local files inside the requesting user's allowed
+    directories. The CLI (not serving) can read any local file it's given.
+    """
+    if not g_restrict_local_files:
+        return
+    from llms.execution_context import chat_user_scope
+
+    scope = chat_user_scope.get()
+    user = scope.get("user") if scope else None
+    # Never fall back to the shared 'default' user's directories when users sign in
+    if not user and g_app is not None and g_app.is_auth_enabled():
+        raise PermissionError("Access denied: local file paths require a signed-in user")
+    allowed_dirs = g_app.resolve_allowed_directories(user) if g_app is not None else []
+    if not any(path_is_within(path, d) for d in allowed_dirs):
+        raise PermissionError(f"Access denied: {path} is not within your allowed directories")
 
 
 def is_url(url):
@@ -938,7 +958,8 @@ async def process_chat(chat, provider_id=None):
                         image_url = item["image_url"]
                         if "url" in image_url:
                             url = image_url["url"]
-                            if url.startswith("/~cache/"):
+                            from_cache = url.startswith("/~cache/")
+                            if from_cache:
                                 url = get_cache_url_file(url)
                             if is_url(url):
                                 _log(f"Downloading image: {url}")
@@ -949,6 +970,8 @@ async def process_chat(chat, provider_id=None):
                                 # convert to data uri
                                 image_url["url"] = f"data:{mimetype};base64,{base64.b64encode(content).decode('utf-8')}"
                             elif is_file_path(url):
+                                if not from_cache:
+                                    ensure_local_file_allowed(url)
                                 _log(f"Reading image: {url}")
                                 content, info = read_binary_file(url)
                                 mimetype = info["type"]
@@ -975,7 +998,8 @@ async def process_chat(chat, provider_id=None):
                         input_audio = item["input_audio"]
                         if "data" in input_audio:
                             url = input_audio["data"]
-                            if url.startswith("/~cache/"):
+                            from_cache = url.startswith("/~cache/")
+                            if from_cache:
                                 url = get_cache_url_file(url)
                             if is_url(url):
                                 _log(f"Downloading audio: {url}")
@@ -987,6 +1011,8 @@ async def process_chat(chat, provider_id=None):
                                     input_audio["data"] = f"data:{mimetype};base64,{input_audio['data']}"
                                 input_audio["format"] = mimetype.rsplit("/", 1)[1]
                             elif is_file_path(url):
+                                if not from_cache:
+                                    ensure_local_file_allowed(url)
                                 _log(f"Reading audio: {url}")
                                 content, info = read_binary_file(url)
                                 mimetype = info["type"]
@@ -1003,7 +1029,8 @@ async def process_chat(chat, provider_id=None):
                         file = item["file"]
                         if "file_data" in file:
                             url = file["file_data"]
-                            if url.startswith("/~cache/"):
+                            from_cache = url.startswith("/~cache/")
+                            if from_cache:
                                 url = get_cache_url_file(url)
                             if is_url(url):
                                 _log(f"Downloading file: {url}")
@@ -1016,6 +1043,8 @@ async def process_chat(chat, provider_id=None):
                                     f"data:{mimetype};base64,{base64.b64encode(content).decode('utf-8')}"
                                 )
                             elif is_file_path(url):
+                                if not from_cache:
+                                    ensure_local_file_allowed(url)
                                 _log(f"Reading file: {url}")
                                 content, info = read_binary_file(url)
                                 mimetype = info["type"]
@@ -2586,6 +2615,17 @@ class ToolApprovalPending(Exception):
 
 
 async def g_chat_completion(chat, context=None):
+    from llms.execution_context import chat_user_scope
+
+    # Scope local file access in process_chat to the user this chat runs for
+    token = chat_user_scope.set({"user": context.get("user")} if context else None)
+    try:
+        return await _g_chat_completion(chat, context)
+    finally:
+        chat_user_scope.reset(token)
+
+
+async def _g_chat_completion(chat, context=None):
     try:
         model = chat.get("model")
         if not model:
@@ -5446,6 +5486,8 @@ def cli_exec(cli_args, extra_args):
         return ExitCode.SUCCESS
 
     if cli_args.serve is not None:
+        global g_restrict_local_files
+        g_restrict_local_files = True
         # Disable inactive providers and save to config before starting server
         all_providers = g_config["providers"].keys()
         enabled_providers = list(g_handlers.keys())

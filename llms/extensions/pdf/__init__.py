@@ -140,7 +140,12 @@ def install(ctx):
         return path
 
     def mirror_root(user: Optional[str]) -> str:
-        path = ctx.get_cache_path(os.path.join("pdf", user or "default"))
+        """The scratch copy typst compiles out of. Kept in the user's own dir, not the shared cache/"""
+        path = os.path.join(ctx.get_user_path(user), ".pdf-mirror")
+        if not os.path.isdir(path):
+            # remove the mirror earlier versions kept under cache/pdf/<user>
+            legacy = ctx.get_cache_path(os.path.join("pdf", user or "default"))
+            shutil.rmtree(legacy, ignore_errors=True)
         os.makedirs(path, exist_ok=True)
         return path
 
