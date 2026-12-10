@@ -21,7 +21,7 @@ CACHE_INLINE_TYPES = CACHE_RASTER_TYPES | {
 }
 
 
-def cache_response_headers():
+def untrusted_content_headers():
     return {
         "Content-Security-Policy": "sandbox; default-src 'none'",
         "X-Content-Type-Options": "nosniff",
@@ -30,7 +30,7 @@ def cache_response_headers():
 
 def cache_file_response(path, content_type, attachment_name=None, modification_date=None):
     """Serve cached bytes as a download unless their type supports inline previews."""
-    headers = cache_response_headers()
+    headers = untrusted_content_headers()
     if content_type not in CACHE_INLINE_TYPES:
         content_type = "application/octet-stream"
         attachment_name = attachment_name or Path(path).name

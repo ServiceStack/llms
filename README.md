@@ -8,6 +8,10 @@ Lightweight CLI, API and ChatGPT-like alternative to Open WebUI for accessing mu
 
 GitHub: [llmspy.org](https://github.com/ServiceStack/llmspy.org)
 
+## Agent avatar uploads
+
+When authentication is enabled, only admins can change the shared agent avatar.
+
 ## MCP client
 
 Connect conversations and durable agents to approved remote MCP tools, with per-user connections,

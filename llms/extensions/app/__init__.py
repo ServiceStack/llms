@@ -11,12 +11,14 @@ import time
 import uuid
 from contextlib import suppress
 from datetime import datetime
+from html import escape
 from typing import Any
 
 from aiohttp import web
 
 from llms.db import count_tokens_approx
 from llms.main import AgentSliceYield, ToolApprovalPending, remove_avatar_files
+from llms.web_assets import untrusted_content_headers
 
 from .db import AppDB
 from .messages import client_message, client_thread, reconcile_client_messages
@@ -1558,7 +1560,8 @@ def install(ctx):
             bg_color = vars.get("--user-bg", bg_color)
             text_color = vars.get("--user-text", text_color)
 
-        headers = {"Content-Type": "image/svg+xml"}
+        headers = untrusted_content_headers()
+        headers["Content-Type"] = "image/svg+xml"
 
         filenames = [
             "avatar." + mode + ".webp",
@@ -1580,8 +1583,8 @@ def install(ctx):
             return web.FileResponse(path, headers=headers)
 
         default_avatar = f"""
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" style="color:{text_color}">
-            <circle cx="16" cy="16" r="16" fill="{bg_color}"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" color="{escape(str(text_color))}">
+            <circle cx="16" cy="16" r="16" fill="{escape(str(bg_color))}"/>
             <g transform="translate(4, 4)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
             </g>
@@ -1607,7 +1610,8 @@ def install(ctx):
             bg_color = vars.get("--assistant-bg", bg_color)
             text_color = vars.get("--assistant-text", text_color)
 
-        headers = {"Content-Type": "image/svg+xml"}
+        headers = untrusted_content_headers()
+        headers["Content-Type"] = "image/svg+xml"
 
         candidate_paths = [
             os.path.join(ctx.get_user_path(), "agent." + mode + ".webp"),
@@ -1629,8 +1633,8 @@ def install(ctx):
                 return web.FileResponse(path, headers=headers)
 
         default_avatar = f"""
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" style="color:{text_color}">
-            <circle cx="16" cy="16" r="16" fill="{bg_color}"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" color="{escape(str(text_color))}">
+            <circle cx="16" cy="16" r="16" fill="{escape(str(bg_color))}"/>
             <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 20v-8a2.667 2.667 0 1 1 5.333 0v8m-5.333-4h5.333m5.334-6.667v10.667" transform="translate(2.667, 1.5)"/>
         </svg>
         """
@@ -1640,7 +1644,12 @@ def install(ctx):
 
     async def upload_user_avatar(request):
         user = ctx.get_username(request)
+        if ctx.is_auth_enabled() and not user:
+            return web.json_response(ctx.error_auth_required, status=401)
         user_path = ctx.get_user_path(user=user)
+        # The shared directory also supplies the personal avatar fallback for other accounts.
+        if ctx.is_auth_enabled() and user_path.casefold() == ctx.get_user_path().casefold():
+            raise web.HTTPForbidden(text="The shared avatar directory is reserved")
 
         # Ensure the user directory exists
         os.makedirs(user_path, exist_ok=True)
@@ -1707,6 +1716,12 @@ def install(ctx):
     ctx.add_post("/user/avatar", upload_user_avatar)
 
     async def upload_agent_avatar(request):
+        if ctx.is_auth_enabled():
+            if not ctx.get_username(request):
+                return web.json_response(ctx.error_auth_required, status=401)
+            if not ctx.is_admin(request):
+                raise web.HTTPForbidden(text="Admin role required")
+
         user_path = ctx.get_user_path()
 
         # Ensure the user directory exists

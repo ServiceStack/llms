@@ -91,9 +91,9 @@ from llms.web_assets import (
     asset_content_type,
     asset_response,
     cache_file_response,
-    cache_response_headers,
     compress_responses,
     is_text_asset,
+    untrusted_content_headers,
 )
 import aiohttp
 from aiohttp import web
@@ -5710,7 +5710,7 @@ def cli_exec(cli_args, extra_args):
 
                 with open(info_path) as f:
                     content = f.read()
-                return web.Response(text=content, content_type="application/json", headers=cache_response_headers())
+                return web.Response(text=content, content_type="application/json", headers=untrusted_content_headers())
 
             if not os.path.exists(full_path):
                 return web.Response(text="404: Not Found", status=404)
