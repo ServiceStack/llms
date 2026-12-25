@@ -143,6 +143,13 @@ except Exception as e:
 
 Routes are automatically prefixed with `/ext/{extension_name}`.
 
+When authentication is enabled routes return `401` unless the user is signed in. Register routes that need to
+accept anonymous requests, e.g. webhooks, with `public=True`:
+
+```python
+ctx.add_post("webhook", handle_webhook, public=True)
+```
+
 #### `add_get(path: str, handler: Callable, **kwargs: Any)`
 Register a GET route handler.
 
@@ -257,7 +264,10 @@ ctx.register_shutdown_handler(cleanup)
 
 ### Tool Registration
 
-#### `register_tool(func: Callable, tool_def: Optional[Dict] = None, group: Optional[str] = None)`
+#### `register_tool(func: Callable, tool_def: Optional[Dict] = None, group: Optional[str] = None, code_execution: bool = False)`
+
+Set `code_execution=True` for tools that can run code or access any file, to limit them to Admins when
+authentication is enabled.
 Register a tool function that LLMs can invoke.
 
 ```python
@@ -294,7 +304,7 @@ Process a tool definition to inline `$defs` references.
 
 ### Tool Execution
 
-#### `async exec_tool(name: str, args: Dict[str, Any]) -> Tuple[Optional[str], List[Dict[str, Any]]]`
+#### `async exec_tool(name: str, args: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], List[Dict[str, Any]]]`
 Execute a registered tool by name.
 
 ```python

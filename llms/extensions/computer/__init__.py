@@ -47,11 +47,11 @@ if sys.platform != "win32":
 def install(ctx):
     filesystem_init(ctx)
 
-    ctx.register_tool(run_bash, group="computer")
-    ctx.register_tool(open, group="computer")
-    ctx.register_tool(edit, group="computer")
+    ctx.register_tool(run_bash, group="computer", code_execution=True)
+    ctx.register_tool(open, group="computer", code_execution=True)
+    ctx.register_tool(edit, group="computer", code_execution=True)
     if _has_display and computer is not None:
-        ctx.register_tool(computer, group="computer")
+        ctx.register_tool(computer, group="computer", code_execution=True)
 
     ctx.register_tool(read_text_file, group="filesystem")
     ctx.register_tool(read_media_file, group="filesystem")

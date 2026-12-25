@@ -193,7 +193,9 @@ def read_media_file(path: Annotated[str, "Path to the file"], user: Optional[str
         raise RuntimeError(f"Error reading media file {valid_path}: {e}") from e
 
 
-def read_multiple_files(paths: Annotated[List[str], "List of file paths to read"]) -> str:
+def read_multiple_files(
+    paths: Annotated[List[str], "List of file paths to read"], user: Optional[str] = None
+) -> str:
     """
     Read the contents of multiple files simultaneously. This is more efficient than reading files one by one when you need to analyze or compare multiple files.
     Each file's content is returned with its path as a reference. Failed reads for individual files won't stop the entire operation. Only works within allowed directories.
@@ -202,7 +204,7 @@ def read_multiple_files(paths: Annotated[List[str], "List of file paths to read"
     results = []
     for p in paths:
         try:
-            content = read_text_file(p)
+            content = read_text_file(p, user=user)
             results.append(f"{p}:\n{content}\n")
         except Exception as e:
             results.append(f"{p}: Error - {e}")

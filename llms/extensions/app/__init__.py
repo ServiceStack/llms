@@ -1592,7 +1592,7 @@ def install(ctx):
         """
         return web.Response(text=default_avatar, headers=headers)
 
-    ctx.add_get("/avatar/user", get_user_avatar)
+    ctx.add_get("/avatar/user", get_user_avatar, public=True)
 
     async def get_agent_avatar(req):
         theme = req.query.get("theme")
@@ -1640,7 +1640,7 @@ def install(ctx):
         """
         return web.Response(text=default_avatar, headers=headers)
 
-    ctx.add_get("/agents/avatar", get_agent_avatar)
+    ctx.add_get("/agents/avatar", get_agent_avatar, public=True)
 
     async def upload_user_avatar(request):
         user = ctx.get_username(request)
@@ -1846,7 +1846,7 @@ def install(ctx):
                             ctx.err(f"Failed to load theme {theme_name}", e)
         return web.json_response(themes)
 
-    ctx.add_get("/themes", get_themes)
+    ctx.add_get("/themes", get_themes, public=True)
 
     async def get_theme_file(request):
         theme_name = request.match_info.get("theme")
@@ -1877,7 +1877,7 @@ def install(ctx):
 
         return web.HTTPNotFound()
 
-    ctx.add_get("/themes/{theme}/ui/{file_name}", get_theme_file)
+    ctx.add_get("/themes/{theme}/ui/{file_name}", get_theme_file, public=True)
 
     async def chat_request(openai_request, context):
         nohistory = context.get("nohistory")

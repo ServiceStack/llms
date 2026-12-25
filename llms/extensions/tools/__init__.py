@@ -6,8 +6,9 @@ from aiohttp import web
 
 def install(ctx):
     async def tools_handler(request):
-        groups = {k: list(v) for k, v in ctx.app.tool_groups.items()}
-        definitions = list(ctx.app.tool_definitions)
+        hidden = () if ctx.can_execute_code(ctx.get_username(request)) else ctx.app.code_execution_tools
+        groups = {k: [name for name in v if name not in hidden] for k, v in ctx.app.tool_groups.items()}
+        definitions = [t for t in ctx.app.tool_definitions if t["function"]["name"] not in hidden]
         if getattr(ctx.app, "contextual_tool_providers", None):
             context = {"request": request, "user": ctx.get_username(request)}
             for name, handle in (await ctx.app.resolve_contextual_tools(context, "__list")).items():
@@ -23,7 +24,15 @@ def install(ctx):
     ctx.add_get("", tools_handler)
 
     async def exec_handler(request):
+        if not ctx.check_auth(request)[0]:
+            return web.json_response(ctx.error_auth_required, status=401)
+
         name = request.match_info.get("name")
+        user = ctx.get_username(request)
+        if name in ctx.app.code_execution_tools and not ctx.can_execute_code(user):
+            return web.json_response(
+                ctx.create_error_response(f"Tool '{name}' requires the Admin role", "Forbidden"), status=403
+            )
         args = await request.json()
 
         if name.startswith("mcp_") and getattr(ctx.app, "mcp_client", None):
@@ -65,7 +74,9 @@ def install(ctx):
             ctx.dbg(f"tool '{name}' has no parameters:\n{json.dumps(tool_def, indent=2)}")
 
         try:
-            text, resources = await ctx.exec_tool(name, function_args)
+            text, resources = await ctx.exec_tool(
+                name, function_args, context={"request": request, "user": user}
+            )
 
             results = []
             if text:

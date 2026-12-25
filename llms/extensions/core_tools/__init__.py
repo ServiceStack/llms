@@ -504,27 +504,34 @@ _IGNORED_SEARCH_DIRS = {
 
 def grep_search(
     query: Annotated[str, "Text or regular expression to search for across files"],
-    path: Annotated[Optional[str], "Directory or file path to search (default is current working directory)"] = None,
+    path: Annotated[Optional[str], "Directory or file path to search, must be within the allowed directories (default is the first allowed directory)"] = None,
     is_regex: Annotated[bool, "Whether to treat query as a regular expression (default: False)"] = False,
     case_sensitive: Annotated[bool, "Whether the search is case-sensitive (default: False)"] = False,
     file_pattern: Annotated[Optional[str], "Optional glob pattern to filter filenames (e.g. '*.py', '*.ts')"] = None,
     max_matches: Annotated[int, "Maximum number of matching lines to return (default: 50)"] = 50,
+    user: Optional[str] = None,
 ) -> str:
     """
     Search for exact text or regex patterns across files within a directory tree.
     Returns matched file paths, line numbers, and matching line content.
     """
-    search_dir = path
-    if not search_dir:
-        if g_ctx and hasattr(g_ctx, "resolve_allowed_directories"):
-            allowed = g_ctx.resolve_allowed_directories()
-            search_dir = allowed[0] if allowed else os.getcwd()
-        else:
-            search_dir = os.getcwd()
+    from llms.main import path_is_within
 
-    search_path = os.path.abspath(os.path.expanduser(search_dir))
+    allowed_dirs = g_ctx.resolve_allowed_directories(user) if g_ctx else []
+    if not allowed_dirs:
+        # Without a project only users with access to the server can search its working directory
+        if g_ctx and not g_ctx.can_execute_code(user):
+            return "Error: No allowed directories are available to search. Select a project first."
+        allowed_dirs = [os.getcwd()]
+
+    def is_allowed(target: str) -> bool:
+        return any(path_is_within(target, d) for d in allowed_dirs)
+
+    search_path = os.path.abspath(os.path.join(allowed_dirs[0], os.path.expanduser(path or "")))
+    if not is_allowed(search_path):
+        return f"Error: Access denied, path '{path}' is not within the allowed directories."
     if not os.path.exists(search_path):
-        return f"Error: Path '{search_dir}' does not exist."
+        return f"Error: Path '{path or search_path}' does not exist."
 
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
@@ -539,6 +546,9 @@ def grep_search(
     base_dir = search_path if os.path.isdir(search_path) else os.path.dirname(search_path)
 
     def search_file(file_path: str):
+        # Directory links aren't followed, but a linked file can lead outside the allowed directories
+        if os.path.islink(file_path) and not is_allowed(file_path):
+            return
         try:
             with open(file_path, "rb") as f:
                 header = f.read(1024)
@@ -650,10 +660,10 @@ def install(ctx):
     ctx.register_tool(grep_search, group=group)
     ctx.register_tool(get_current_time, group=group)
     ctx.register_tool(calc, group=group)
-    ctx.register_tool(run_python, group=group)
-    ctx.register_tool(run_typescript, group=group)
-    ctx.register_tool(run_javascript, group=group)
-    ctx.register_tool(run_csharp, group=group)
+    ctx.register_tool(run_python, group=group, code_execution=True)
+    ctx.register_tool(run_typescript, group=group, code_execution=True)
+    ctx.register_tool(run_javascript, group=group, code_execution=True)
+    ctx.register_tool(run_csharp, group=group, code_execution=True)
 
     def exec_language(language: str, code: str) -> Dict[str, Any]:
         if language == "python":
@@ -668,6 +678,12 @@ def install(ctx):
             return {"stdout": "", "stderr": "Error: Invalid language", "returncode": -1}
 
     async def run_code(request):
+        if not ctx.check_auth(request)[0]:
+            return web.json_response(ctx.error_auth_required, status=401)
+        if not ctx.can_execute_code(ctx.get_username(request)):
+            return web.json_response(
+                ctx.create_error_response("Running code requires the Admin role", "Forbidden"), status=403
+            )
         language = request.match_info["language"]
         code = await request.text()
         try:

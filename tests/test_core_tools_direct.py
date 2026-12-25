@@ -86,7 +86,9 @@ class TestCoreToolsDirect(unittest.TestCase):
             self.assertIn("Truncated", res_trunc)
 
     def test_grep_search(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
+        with tempfile.TemporaryDirectory() as tmp_dir, patch.object(
+            core_tools.g_ctx, "resolve_allowed_directories", return_value=[tmp_dir]
+        ):
             f1 = os.path.join(tmp_dir, "test1.py")
             f2 = os.path.join(tmp_dir, "test2.txt")
             ignored_sub = os.path.join(tmp_dir, "node_modules")

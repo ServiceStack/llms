@@ -65,6 +65,16 @@ Evaluate a mathematical expression. Supports arithmetic, comparison, boolean ope
 
 Execute code in sandboxed environments. Requires the respective runtimes to be installed on the host system.
 
+When authentication is enabled only users with the `Admin` role can use these tools and the `computer`
+tools (`run_bash`, `open`, `edit` and `computer`), as they can access anything the server can. To allow all
+signed-in users, set this in `~/.llms/llms.json`:
+
+```json
+"code_execution": "all"
+```
+
+GitHub OAuth users don't have roles, so nobody can use these tools with GitHub authentication unless it's set.
+
 ### `run_python(code: str) -> Dict`
 
 Execute Python code.

@@ -17,7 +17,7 @@ from llms.main import ExtensionContext, path_is_within
 class TestWindowsRoutes(unittest.TestCase):
     def setUp(self):
         self.ctx = ExtensionContext.__new__(ExtensionContext)
-        self.ctx.app = SimpleNamespace(ui_extensions=[], server_add_get=[])
+        self.ctx.app = SimpleNamespace(ui_extensions=[], server_add_get=[], public_routes=set())
         self.ctx.name = "demo"
         self.ctx.ext_prefix = "/ext/demo"
         self.ctx.debug = False

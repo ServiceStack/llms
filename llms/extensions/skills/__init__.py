@@ -481,9 +481,10 @@ def install(ctx):
         if file:
             if file.startswith(location):
                 file = file[len(location) + 1 :]
-            if not os.path.exists(os.path.join(location, file)):
+            file_path = os.path.join(location, file)
+            if not is_safe_path(location, file_path) or not os.path.isfile(file_path):
                 return f"Error: File {file} not found in skill {name}. Available files: {', '.join(skill.get('files', []))}"
-            with open(os.path.join(location, file)) as f:
+            with open(file_path) as f:
                 return f.read()
 
         with open(os.path.join(location, "SKILL.md")) as f:

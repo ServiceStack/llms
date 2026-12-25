@@ -2767,7 +2767,9 @@ def install(ctx):
             script = 'console.error("Gemini Search widget failed to load. Check the server logs for details.");'
         return web.Response(text=script, content_type="application/javascript", headers=headers)
 
-    ctx.add_get("public/searches/widget.js", public_search_script)
+    # Embedded in other websites, limited by their configured allowedOrigins
+    ctx.allow_cross_origin("public/")
+    ctx.add_get("public/searches/widget.js", public_search_script, public=True)
 
     async def public_search_results(request):
         widget, store = public_search_or_error(request)
@@ -2829,7 +2831,7 @@ def install(ctx):
             "searchEventId": search_event_id,
         }, headers=headers)
 
-    ctx.add_get("public/searches/{publicId}/results", public_search_results)
+    ctx.add_get("public/searches/{publicId}/results", public_search_results, public=True)
 
     async def public_search_click(request):
         widget, store = public_search_or_error(request)
@@ -2875,7 +2877,7 @@ def install(ctx):
             ctx.err("Failed recording Search result click", error)
         return web.Response(status=204, headers=headers)
 
-    ctx.add_post("public/searches/{publicId}/clicks", public_search_click)
+    ctx.add_post("public/searches/{publicId}/clicks", public_search_click, public=True)
 
     async def public_search_page_view(request):
         widget, _ = public_search_or_error(request)
@@ -2939,7 +2941,7 @@ def install(ctx):
             ctx.err("Failed recording Search page view", error)
         return web.Response(status=204, headers=headers)
 
-    ctx.add_post("public/searches/{publicId}/pageviews", public_search_page_view)
+    ctx.add_post("public/searches/{publicId}/pageviews", public_search_page_view, public=True)
 
     async def public_search_document(request):
         widget, store = public_search_or_error(request)
@@ -2958,7 +2960,7 @@ def install(ctx):
             raise web.HTTPNotFound(text="Document does not exist")
         return web.json_response(markdown_document_payload(document), headers=headers)
 
-    ctx.add_get("public/searches/{publicId}/documents/{documentId}", public_search_document)
+    ctx.add_get("public/searches/{publicId}/documents/{documentId}", public_search_document, public=True)
 
     # --- Published assistants ----------------------------------------------------------
 
@@ -3255,7 +3257,7 @@ def install(ctx):
             source = 'console.error("Gemini Assistant widget failed to load. Check the server logs for details.");'
         return web.Response(text=source, content_type="application/javascript", headers=headers)
 
-    ctx.add_get("public/assistants/widget.js", public_assistant_script)
+    ctx.add_get("public/assistants/widget.js", public_assistant_script, public=True)
 
     def assistant_generation(row, store, messages):
         config = assistants.normalize_config(row.get("config"))
@@ -3450,7 +3452,7 @@ def install(ctx):
                 "The Assistant could not answer right now. Please try again.", "AssistantError"),
                 status=500, headers=headers)
 
-    ctx.add_post("public/assistants/{publicId}/chat", public_assistant_chat)
+    ctx.add_post("public/assistants/{publicId}/chat", public_assistant_chat, public=True)
 
     # --- filter capabilities ------------------------------------------------------------
 

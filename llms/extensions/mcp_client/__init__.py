@@ -338,7 +338,7 @@ def install(ctx):
     ctx.add_post("connections/{id}/credentials", route(save_credentials))
     ctx.add_post("connections/{id}/oauth-client-secret", route(save_oauth_client_secret))
     ctx.add_delete("connections/{id}/credentials", route(disconnect))
-    ctx.add_get("oauth/callback", route(callback))
+    ctx.add_get("oauth/callback", route(callback), public=True)
     ctx.add_get("approvals/{threadId}", route(approvals))
     ctx.add_post("approvals/{id}/{action:approve|reject|reconcile}", route(decide))
     ctx.add_post("approval-batches/{id}/continue", route(continue_batch))

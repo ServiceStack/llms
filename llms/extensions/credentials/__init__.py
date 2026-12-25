@@ -255,6 +255,10 @@ def install(ctx):
             except Exception:
                 return None
 
+        def get_user_roles(self, username):
+            user = _load_users(users_file).get(username) or {}
+            return [] if user.get("locked") else user.get("roles") or []
+
     auth_provider = CredentialsAuthProvider(g_app)
     ctx.set_auth_provider(auth_provider)
 
@@ -531,9 +535,9 @@ def install(ctx):
         _save_users(users_file, current_users)
         return web.json_response({"success": True})
 
-    ctx.add_post("/auth/login", login_handler)
-    ctx.add_post("/auth/logout", logout_handler)
-    ctx.add_get("/auth", auth_handler)
+    ctx.add_post("/auth/login", login_handler, public=True)
+    ctx.add_post("/auth/logout", logout_handler, public=True)
+    ctx.add_get("/auth", auth_handler, public=True)
     ctx.add_post("/account/change-password", account_change_password)
     ctx.add_get("/admin/users", admin_list_users)
     ctx.add_post("/admin/users", admin_create_user)

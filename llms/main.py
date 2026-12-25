@@ -85,6 +85,7 @@ if sys.platform == "win32":
     load_env()
 
 from llms.db import count_tokens_approx
+from llms.request_origin import reject_cross_origin
 from llms.web_assets import (
     CACHE_INLINE_TYPES,
     CACHE_RASTER_TYPES,
@@ -2548,6 +2549,8 @@ async def g_exec_tool(function_name, function_args, context=None):
         result = await handle["provider"].invoke(handle, function_args, context)
         return dumps(result), result.get("resources", [])
     if g_app and function_name in g_app.tools:
+        if function_name in g_app.code_execution_tools and not g_app.can_execute_code(context.get("user")):
+            return f"Error: Access denied, tool '{function_name}' requires the Admin role", None
         try:
             if "user" in context and get_tool_property(function_name, "user"):
                 function_args = {**function_args, "user": context["user"]}
@@ -2674,7 +2677,9 @@ async def _g_chat_completion(chat, context=None):
     max_iterations = (context and context.get("max_iterations")) or (g_app and g_app.limits.get("max_iterations")) or 10
 
     # Inject global tools if present
-    base_chat = g_app.create_chat_with_tools(chat, use_tools=context.get("tools", "all")) if g_app else chat
+    base_chat = g_app.create_chat_with_tools(
+        chat, use_tools=context.get("tools", "all"), user=context.get("user")
+    ) if g_app else chat
 
     # Apply pre-chat filters ONCE
     context["chat"] = base_chat
@@ -3865,6 +3870,13 @@ class AuthProvider:
             return True, session
         return False, None
 
+    def get_user_roles(self, username: str) -> List[str]:
+        """Roles of a user when there's no request, e.g. in background agent runs."""
+        sessions = [s for s in self.app.sessions.values() if s.get("userName") == username]
+        if not sessions:
+            return []
+        return max(sessions, key=lambda s: s.get("created", 0)).get("roles") or []
+
 
 def get_client_timeout(app=None, streaming=False):
     app = app or g_app
@@ -3966,6 +3978,9 @@ class AppExtensions:
         self.tools = {}
         self.tool_definitions = []
         self.tool_groups = {}
+        self.code_execution_tools = set()  # tools with unrestricted access to the server
+        self.public_routes = set()  # (method, path) of extension routes that don't require sign-in
+        self.cross_origin_paths = []  # path prefixes other websites can send requests to
         self.contextual_tool_providers = []
         self.index_headers = []
         self.index_footers = []
@@ -4109,11 +4124,28 @@ class AppExtensions:
     def is_auth_enabled(self) -> bool:
         return self.auth_provider is not None
 
+    def can_access_route(self, request: web.Request, method: str, path: str) -> bool:
+        """Extension routes require sign-in when authentication is enabled, unless registered as public."""
+        return (method, path) in self.public_routes or self.check_auth(request)[0]
+
     def is_admin(self, request: web.Request) -> bool:
         if not self.is_auth_enabled():
             return True
         session = self.get_session(request)
         return session is not None and "Admin" in session.get("roles", [])
+
+    def can_execute_code(self, user: Optional[str] = None) -> bool:
+        """
+        Whether a user can run tools with unrestricted access to the server. When serving with
+        authentication enabled this is limited to Admins, unless "code_execution" is "all" in llms.json.
+        """
+        if not g_restrict_local_files or not self.is_auth_enabled():
+            return True
+        if not user:
+            return False
+        if (g_config or {}).get("code_execution") == "all":
+            return True
+        return "Admin" in self.auth_provider.get_user_roles(user)
 
     def get_session(self, request: web.Request) -> Optional[Dict[str, Any]]:
         if self.auth_provider is None:
@@ -4235,7 +4267,9 @@ class AppExtensions:
         _dbg(f"exit({exit_code})")
         sys.exit(exit_code)
 
-    def create_chat_with_tools(self, chat: Dict[str, Any], use_tools: str = "all") -> Dict[str, Any]:
+    def create_chat_with_tools(
+        self, chat: Dict[str, Any], use_tools: str = "all", user: Optional[str] = None
+    ) -> Dict[str, Any]:
         # Inject global tools if present
         current_chat = chat.copy()
         if isinstance(current_chat.get("tools"), list):
@@ -4270,8 +4304,11 @@ class AppExtensions:
                     for t in current_chat["tools"]
                     if isinstance(t, dict) and isinstance(t.get("function"), dict) and "name" in t["function"]
                 }
+                can_execute_code = self.can_execute_code(user)
                 for tool_def in self.tool_definitions:
                     name = tool_def["function"]["name"]
+                    if name in self.code_execution_tools and not can_execute_code:
+                        continue
                     if name not in existing_tools and (include_all_tools or name in only_tools_list):
                         current_chat["tools"].append(tool_def)
         return current_chat
@@ -4400,6 +4437,10 @@ class ExtensionContext:
 
     def is_admin(self, request: web.Request) -> bool:
         return self.app.is_admin(request)
+
+    def can_execute_code(self, user: Optional[str] = None) -> bool:
+        """Whether a user can run tools with unrestricted access to the server."""
+        return self.app.can_execute_code(user)
 
     def get_session(self, request: web.Request) -> Optional[Dict[str, Any]]:
         return self.app.get_session(request)
@@ -4594,7 +4635,9 @@ class ExtensionContext:
                 return web.FileResponse(file_path)
             return web.Response(status=404)
 
-        self.app.server_add_get.append((posixpath.join(self.ext_prefix, "{path:.*}"), serve_static, {}))
+        static_path = posixpath.join(self.ext_prefix, "{path:.*}")
+        self.app.public_routes.add(("GET", static_path))
+        self.app.server_add_get.append((static_path, serve_static, {}))
 
     def web_path(self, method: str, path: str) -> str:
         # HTTP routes always use POSIX separators, including on Windows. A leading
@@ -4604,20 +4647,31 @@ class ExtensionContext:
         self.dbg(f"Registered {method:<6} {full_path}")
         return full_path
 
-    def add_get(self, path: str, handler: Callable, **kwargs: Any):
-        self.app.server_add_get.append((self.web_path("GET", path), handler, kwargs))
+    def _add_route(self, method: str, routes: list, path: str, handler: Callable, public: bool, kwargs: dict):
+        """Routes require sign-in when authentication is enabled, use public=True to allow anonymous requests."""
+        full_path = self.web_path(method, path)
+        if public:
+            self.app.public_routes.add((method, full_path))
+        routes.append((full_path, handler, kwargs))
 
-    def add_post(self, path: str, handler: Callable, **kwargs: Any):
-        self.app.server_add_post.append((self.web_path("POST", path), handler, kwargs))
+    def add_get(self, path: str, handler: Callable, public: bool = False, **kwargs: Any):
+        self._add_route("GET", self.app.server_add_get, path, handler, public, kwargs)
 
-    def add_put(self, path: str, handler: Callable, **kwargs: Any):
-        self.app.server_add_put.append((self.web_path("PUT", path), handler, kwargs))
+    def add_post(self, path: str, handler: Callable, public: bool = False, **kwargs: Any):
+        self._add_route("POST", self.app.server_add_post, path, handler, public, kwargs)
 
-    def add_delete(self, path: str, handler: Callable, **kwargs: Any):
-        self.app.server_add_delete.append((self.web_path("DELETE", path), handler, kwargs))
+    def add_put(self, path: str, handler: Callable, public: bool = False, **kwargs: Any):
+        self._add_route("PUT", self.app.server_add_put, path, handler, public, kwargs)
 
-    def add_patch(self, path: str, handler: Callable, **kwargs: Any):
-        self.app.server_add_patch.append((self.web_path("PATCH", path), handler, kwargs))
+    def add_delete(self, path: str, handler: Callable, public: bool = False, **kwargs: Any):
+        self._add_route("DELETE", self.app.server_add_delete, path, handler, public, kwargs)
+
+    def add_patch(self, path: str, handler: Callable, public: bool = False, **kwargs: Any):
+        self._add_route("PATCH", self.app.server_add_patch, path, handler, public, kwargs)
+
+    def allow_cross_origin(self, path: str) -> None:
+        """Accept requests from other websites below this path, whose handlers must check their Origin."""
+        self.app.cross_origin_paths.append(posixpath.join(self.ext_prefix, path))
 
     def notify_sidebar(self) -> None:
         """Signal sidebar changes through the shared app extension, when installed."""
@@ -4718,7 +4772,14 @@ class ExtensionContext:
                 del parameters["$defs"]
         return tool_def
 
-    def register_tool(self, func: Callable, tool_def: Optional[Dict[str, Any]] = None, group: Optional[str] = None):
+    def register_tool(
+        self,
+        func: Callable,
+        tool_def: Optional[Dict[str, Any]] = None,
+        group: Optional[str] = None,
+        code_execution: bool = False,
+    ):
+        """Use code_execution for tools that can run code or access any file, to limit them to Admins."""
         if tool_def is None:
             tool_def = function_to_tool_definition(func)
 
@@ -4733,6 +4794,10 @@ class ExtensionContext:
             self.log(f"Registered tool: {name}")
 
         self.app.tools[name] = func
+        if code_execution:
+            self.app.code_execution_tools.add(name)
+        else:
+            self.app.code_execution_tools.discard(name)
         self.app.tool_definitions.append(self.sanitize_tool_def(tool_def))
         if not group:
             group = "custom"
@@ -4778,8 +4843,10 @@ class ExtensionContext:
     def cache_message_inline_data(self, message: Dict[str, Any], context: Optional[Dict[str, Any]] = None):
         return cache_message_inline_data(message, context=context)
 
-    async def exec_tool(self, name: str, args: Dict[str, Any]) -> Tuple[Optional[str], List[Dict[str, Any]]]:
-        return await g_exec_tool(name, args)
+    async def exec_tool(
+        self, name: str, args: Dict[str, Any], context: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+        return await g_exec_tool(name, args, context=context)
 
     def tool_result(
         self, result: Any, function_name: Optional[str] = None, function_args: Optional[Dict[str, Any]] = None
@@ -4797,8 +4864,10 @@ class ExtensionContext:
     def to_content(self, result: Any) -> str:
         return to_content(result)
 
-    def create_chat_with_tools(self, chat: Dict[str, Any], use_tools: str = "all") -> Dict[str, Any]:
-        return self.app.create_chat_with_tools(chat, use_tools)
+    def create_chat_with_tools(
+        self, chat: Dict[str, Any], use_tools: str = "all", user: Optional[str] = None
+    ) -> Dict[str, Any]:
+        return self.app.create_chat_with_tools(chat, use_tools, user)
 
     def chat_to_aspect_ratio(self, chat: Dict[str, Any]) -> str:
         return chat_to_aspect_ratio(chat)
@@ -5516,7 +5585,13 @@ def cli_exec(cli_args, extra_args):
             "client_max_size", 20 * 1024 * 1024
         )  # 20MB max request size (to handle base64 encoding overhead)
         _log(f"client_max_size set to {client_max_size} bytes ({client_max_size / 1024 / 1024:.1f}MB)")
-        app = web.Application(client_max_size=client_max_size, middlewares=[compress_responses])
+        app = web.Application(client_max_size=client_max_size, middlewares=[
+            reject_cross_origin(
+                g_app.cross_origin_paths,
+                create_error_response("Requests from other websites are not allowed", "OriginNotAllowed"),
+            ),
+            compress_responses,
+        ])
 
         async def chat_handler(request):
             await g_app.on_request(request)
@@ -5551,12 +5626,16 @@ def cli_exec(cli_args, extra_args):
 
         async def active_providers_handler(request):
             await g_app.on_request(request)
+            if not g_app.check_auth(request)[0]:
+                return web.json_response(g_app.error_auth_required, status=401)
             return web.json_response(api_providers())
 
         app.router.add_get("/providers", active_providers_handler)
 
         async def status_handler(request):
             await g_app.on_request(request)
+            if not g_app.check_auth(request)[0]:
+                return web.json_response(g_app.error_auth_required, status=401)
             enabled, disabled = provider_status()
             return web.json_response(
                 {
@@ -5570,6 +5649,8 @@ def cli_exec(cli_args, extra_args):
 
         async def provider_handler(request):
             await g_app.on_request(request)
+            if not g_app.check_auth(request)[0]:
+                return web.json_response(g_app.error_auth_required, status=401)
             provider = request.match_info.get("provider", "")
             data = await request.json()
             msg = None
@@ -5840,6 +5921,9 @@ def cli_exec(cli_args, extra_args):
 
         async def get_user_prefs_handler(request):
             await g_app.on_request(request)
+            # Loaded by the UI before sign-in
+            if not g_app.check_auth(request)[0]:
+                return web.json_response({})
             user = g_app.get_username(request)
             prefs = g_app.get_user_prefs(user)
             return web.json_response(prefs)
@@ -5851,9 +5935,11 @@ def cli_exec(cli_args, extra_args):
 
         app.router.add_get("/favicon.ico", not_found_handler)
 
-        async def run_extension_handler(request, handler_fn):
+        async def run_extension_handler(request, handler_fn, method, path):
             try:
                 await g_app.on_request(request)
+                if not g_app.can_access_route(request, method, path):
+                    return web.json_response(g_app.error_auth_required, status=401)
                 return await handler_fn(request)
             except web.HTTPException as e:
                 # Redirects and other non-error responses pass through unchanged
@@ -5871,36 +5957,36 @@ def cli_exec(cli_args, extra_args):
         for handler in g_app.server_add_get:
             handler_fn = handler[1]
 
-            async def managed_handler(request, handler_fn=handler_fn):
-                return await run_extension_handler(request, handler_fn)
+            async def managed_handler(request, handler_fn=handler_fn, path=handler[0]):
+                return await run_extension_handler(request, handler_fn, "GET", path)
 
             app.router.add_get(handler[0], managed_handler, **handler[2])
         for handler in g_app.server_add_post:
             handler_fn = handler[1]
 
-            async def managed_handler(request, handler_fn=handler_fn):
-                return await run_extension_handler(request, handler_fn)
+            async def managed_handler(request, handler_fn=handler_fn, path=handler[0]):
+                return await run_extension_handler(request, handler_fn, "POST", path)
 
             app.router.add_post(handler[0], managed_handler, **handler[2])
         for handler in g_app.server_add_put:
             handler_fn = handler[1]
 
-            async def managed_handler(request, handler_fn=handler_fn):
-                return await run_extension_handler(request, handler_fn)
+            async def managed_handler(request, handler_fn=handler_fn, path=handler[0]):
+                return await run_extension_handler(request, handler_fn, "PUT", path)
 
             app.router.add_put(handler[0], managed_handler, **handler[2])
         for handler in g_app.server_add_delete:
             handler_fn = handler[1]
 
-            async def managed_handler(request, handler_fn=handler_fn):
-                return await run_extension_handler(request, handler_fn)
+            async def managed_handler(request, handler_fn=handler_fn, path=handler[0]):
+                return await run_extension_handler(request, handler_fn, "DELETE", path)
 
             app.router.add_delete(handler[0], managed_handler, **handler[2])
         for handler in g_app.server_add_patch:
             handler_fn = handler[1]
 
-            async def managed_handler(request, handler_fn=handler_fn):
-                return await run_extension_handler(request, handler_fn)
+            async def managed_handler(request, handler_fn=handler_fn, path=handler[0]):
+                return await run_extension_handler(request, handler_fn, "PATCH", path)
 
             app.router.add_patch(handler[0], managed_handler, **handler[2])
 

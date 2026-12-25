@@ -41,10 +41,10 @@ class TestAvatarUpload(AioHTTPTestCase):
 
         routes = []
 
-        def add_get(path, handler):
+        def add_get(path, handler, public=False):
             routes.append(("GET", path, handler))
 
-        def add_post(path, handler):
+        def add_post(path, handler, public=False):
             routes.append(("POST", path, handler))
 
         mock_ctx.add_get = add_get

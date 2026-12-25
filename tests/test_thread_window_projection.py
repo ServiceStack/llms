@@ -20,10 +20,10 @@ class Context(MockContext):
         self.request_args = {}
         self.config["defaults"]["summarize"] = None
 
-    def add_get(self, path, fn):
+    def add_get(self, path, fn, public=False):
         self.routes["GET", path] = fn
 
-    def add_post(self, path, fn):
+    def add_post(self, path, fn, public=False):
         self.routes["POST", path] = fn
 
     def add_patch(self, path, fn):

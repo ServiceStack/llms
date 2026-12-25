@@ -260,7 +260,7 @@ def install(ctx):
         # Not authenticated - return error in expected format
         return web.json_response(g_app.error_auth_required, status=401)
 
-    ctx.add_get("/auth", auth_handler)
+    ctx.add_get("/auth", auth_handler, public=True)
 
     if ctx.debug:
 
@@ -276,13 +276,13 @@ def install(ctx):
                 }
             )
 
-        ctx.add_get("/auth/debug", debug_auth_handler)
+        ctx.add_get("/auth/debug", debug_auth_handler, public=True)
 
-    ctx.add_get("/auth/github", github_auth_handler)
-    ctx.add_get("/auth/github/callback", github_callback_handler)
-    ctx.add_get("/auth/github/callback{tail:.*}", github_callback_handler)
-    ctx.add_get("/auth/session", session_handler)
-    ctx.add_post("/auth/logout", logout_handler)
+    ctx.add_get("/auth/github", github_auth_handler, public=True)
+    ctx.add_get("/auth/github/callback", github_callback_handler, public=True)
+    ctx.add_get("/auth/github/callback{tail:.*}", github_callback_handler, public=True)
+    ctx.add_get("/auth/session", session_handler, public=True)
+    ctx.add_post("/auth/logout", logout_handler, public=True)
 
 
 __install__ = install
